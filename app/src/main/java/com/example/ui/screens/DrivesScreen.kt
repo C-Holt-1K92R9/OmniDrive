@@ -55,6 +55,7 @@ import com.example.domain.ByteFormatters
 import com.example.domain.IndexReserveHealth
 import com.example.domain.StoragePoolAllocator
 import com.example.ui.OmniDriveUiState
+import com.example.ui.components.AccountLinkingStatusBanner
 import com.example.ui.theme.LocalOmniDriveColors
 import com.example.ui.theme.MonoMetricStyle
 
@@ -66,6 +67,8 @@ fun DrivesScreen(
     onReauthorizeAccount: (String) -> Unit,
     onDisconnectAccount: (String) -> Unit,
     onOpenCustomSetupClick: () -> Unit,
+    onCancelLinking: () -> Unit,
+    onDismissLinkError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalOmniDriveColors.current
@@ -151,6 +154,19 @@ fun DrivesScreen(
                             if (state.accounts.isEmpty()) "Link Primary Gmail Drive (#1)" else "Link Another Gmail Drive",
                         )
                     }
+                }
+            }
+
+            if (state.isLinkingAccount || !state.lastLinkError.isNullOrBlank()) {
+                item {
+                    AccountLinkingStatusBanner(
+                        isLinkingAccount = state.isLinkingAccount,
+                        linkingStatusText = state.linkingStatusText,
+                        lastLinkError = state.lastLinkError,
+                        onCancelLinking = onCancelLinking,
+                        onDismissLinkError = onDismissLinkError,
+                        onOpenSetup = onOpenCustomSetupClick,
+                    )
                 }
             }
 

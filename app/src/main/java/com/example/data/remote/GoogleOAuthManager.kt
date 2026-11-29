@@ -13,7 +13,11 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -21,9 +25,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -34,10 +40,11 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Multi-Account Google Drive OAuth Manager supporting both:
- * 1. Native Google Play Services Identity.getAuthorizationClient (built-in default mode).
- * 2. Bring-Your-Own (BYO) Google Cloud / Firebase OAuth 2.0 + PKCE (S256) RFC 8252 loopback flow
+ * 1. Native Google Play Services Identity.getAuthorizationClient (self-build mode).
+ * 2. Bring-Your-Own (BYO) Google Cloud OAuth 2.0 + PKCE (S256) RFC 8252 loopback flow
+ *    inside an in-app Chrome Custom Tab with automatic `omnidrive://oauth-callback` return
  *    so any user who installs the APK can authenticate against their own Google Cloud project
- *    and their own test/authorized Gmail accounts without rebuilding the app.
+ *    and their own External Test Gmail accounts without rebuilding the app.
  */
 class GoogleOAuthManager(
     private val context: Context,
@@ -78,24 +85,26 @@ class GoogleOAuthManager(
 
     /**
      * Executes a secure RFC 8252 OAuth 2.0 + PKCE (S256) loopback authorization against the user's
-     * custom Google Cloud / Firebase OAuth Client ID (Desktop app client recommended).
+     * custom Google Cloud OAuth Client ID (Desktop app client).
      *
      * Security properties:
-     * - Ephemeral ServerSocket strictly bound to 127.0.0.1 loopback only.
+     * - Ephemeral ServerSocket strictly bound to 127.0.0.1 loopback only and closed on coroutine cancellation.
      * - Cryptographically random PKCE S256 verifier/challenge + 256-bit state verified in constant time.
-     * - Bounded HTTP request line read (max 4096 chars) and static HTML response (zero reflected input).
-     * - Direct HTTPS POST token exchange to Google's official token endpoint.
+     * - Bounded HTTP request line & header drain, plus static 302 return to `omnidrive://oauth-callback`
+     *   (zero reflected input and zero tokens/codes in the custom URI scheme).
+     * - Direct HTTPS POST token exchange to Google's official token endpoint after returning to foreground.
      */
     suspend fun authorizeWithCustomPkce(
         config: CustomCloudConfig,
         loginHintEmail: String? = null,
+        onStatusUpdate: suspend (String) -> Unit = {},
         onOpenAuthUrl: suspend (String) -> Unit,
     ): OAuthTokenBundle = withContext(Dispatchers.IO) {
         val clientId = config.customOAuthClientId.trim()
         val clientSecret = config.customOAuthClientSecret.trim()
         if (!CustomConfigParser.isValidOAuthClientId(clientId)) {
             throw IllegalArgumentException(
-                "Custom OAuth Client ID is missing or invalid. Configure it in Custom Cloud Setup first.",
+                "Custom OAuth Client ID is missing or invalid. Open Guided Setup (Step 2) to import your client_secret_*.json or paste your Client ID & Secret.",
             )
         }
 
@@ -108,37 +117,55 @@ class GoogleOAuthManager(
         val expectedState = base64UrlNoPadding(ByteArray(32).also { secureRandom.nextBytes(it) })
 
         val loopbackAddress = InetAddress.getByName("127.0.0.1")
-        ServerSocket(0, 1, loopbackAddress).use { serverSocket ->
-            serverSocket.soTimeout = LOOPBACK_TIMEOUT_MS
-            val redirectUri = "http://127.0.0.1:${serverSocket.localPort}/oauth2callback"
-
-            val authUriBuilder = Uri.parse(GOOGLE_AUTH_ENDPOINT).buildUpon()
-                .appendQueryParameter("client_id", clientId)
-                .appendQueryParameter("redirect_uri", redirectUri)
-                .appendQueryParameter("response_type", "code")
-                .appendQueryParameter("scope", OAUTH_SCOPES.joinToString(" "))
-                .appendQueryParameter("access_type", "offline")
-                .appendQueryParameter("prompt", "consent select_account")
-                .appendQueryParameter("code_challenge", codeChallenge)
-                .appendQueryParameter("code_challenge_method", "S256")
-                .appendQueryParameter("state", expectedState)
-            if (!loginHintEmail.isNullOrBlank() && CustomConfigParser.isValidEmail(loginHintEmail)) {
-                authUriBuilder.appendQueryParameter("login_hint", loginHintEmail.trim())
-            }
-
-            withContext(Dispatchers.Main) {
-                onOpenAuthUrl(authUriBuilder.build().toString())
-            }
-
-            val authCode = awaitLoopbackAuthCode(serverSocket, expectedState)
-            exchangeCodeForTokens(
-                code = authCode,
-                clientId = clientId,
-                clientSecret = clientSecret,
-                codeVerifier = codeVerifier,
-                redirectUri = redirectUri,
-            )
+        val serverSocket = ServerSocket(0, 1, loopbackAddress)
+        val cancellationHandle = currentCoroutineContext().job.invokeOnCompletion {
+            runCatching { serverSocket.close() }
         }
+
+        val (authCode, redirectUri) = try {
+            serverSocket.use { socket ->
+                socket.soTimeout = LOOPBACK_TIMEOUT_MS
+                val callbackUri = "http://127.0.0.1:${socket.localPort}/oauth2callback"
+
+                val authUriBuilder = Uri.parse(GOOGLE_AUTH_ENDPOINT).buildUpon()
+                    .appendQueryParameter("client_id", clientId)
+                    .appendQueryParameter("redirect_uri", callbackUri)
+                    .appendQueryParameter("response_type", "code")
+                    .appendQueryParameter("scope", OAUTH_SCOPES.joinToString(" "))
+                    .appendQueryParameter("access_type", "offline")
+                    .appendQueryParameter("prompt", "consent select_account")
+                    .appendQueryParameter("code_challenge", codeChallenge)
+                    .appendQueryParameter("code_challenge_method", "S256")
+                    .appendQueryParameter("state", expectedState)
+                if (!loginHintEmail.isNullOrBlank() && CustomConfigParser.isValidEmail(loginHintEmail)) {
+                    authUriBuilder.appendQueryParameter("login_hint", loginHintEmail.trim())
+                }
+
+                withContext(Dispatchers.Main) {
+                    onStatusUpdate("Waiting for Google sign-in confirmation…")
+                    onOpenAuthUrl(authUriBuilder.build().toString())
+                }
+
+                val code = awaitLoopbackAuthCode(socket, expectedState)
+                code to callbackUri
+            }
+        } finally {
+            cancellationHandle.dispose()
+        }
+
+        // Allow Android a brief moment to close the Custom Tab and restore foreground network focus
+        withContext(Dispatchers.Main) {
+            onStatusUpdate("Returning to OmniDrive & exchanging OAuth token…")
+        }
+        delay(250L)
+
+        exchangeCodeForTokensWithRetry(
+            code = authCode,
+            clientId = clientId,
+            clientSecret = clientSecret,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+        )
     }
 
     private fun awaitLoopbackAuthCode(
@@ -150,7 +177,12 @@ class GoogleOAuthManager(
             val socket = try {
                 serverSocket.accept()
             } catch (_: SocketTimeoutException) {
-                throw IllegalStateException("Google sign-in timed out. Return to OmniDrive and try again.")
+                throw IllegalStateException("Google sign-in timed out. Tap Link Account to try again.")
+            } catch (e: SocketException) {
+                if (serverSocket.isClosed) {
+                    throw CancellationException("Google sign-in was cancelled.")
+                }
+                throw e
             }
 
             socket.use { client ->
@@ -158,6 +190,7 @@ class GoogleOAuthManager(
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.US_ASCII))
                 val requestLine = readBoundedLine(reader, MAX_REQUEST_LINE_CHARS)
                     ?: return@use
+                drainBoundedHeaders(reader)
 
                 // Ignore browser favicon probes without consuming the real OAuth callback
                 val parts = requestLine.split(" ")
@@ -168,7 +201,7 @@ class GoogleOAuthManager(
                 }
 
                 if (!target.startsWith("/oauth2callback")) {
-                    writeStaticHttpResponse(client, 400, "Bad Request", STATIC_ERROR_HTML)
+                    writeRedirectToAppResponse(client, STATIC_ERROR_HTML)
                     return@use
                 }
 
@@ -183,14 +216,14 @@ class GoogleOAuthManager(
                 )
 
                 if (!stateMatches) {
-                    writeStaticHttpResponse(client, 400, "Bad Request", STATIC_ERROR_HTML)
+                    writeRedirectToAppResponse(client, STATIC_ERROR_HTML)
                     throw SecurityException("OAuth state verification failed. Please retry sign-in.")
                 }
 
                 if (returnedError.isNotBlank()) {
-                    writeStaticHttpResponse(client, 200, "OK", STATIC_CANCELLED_HTML)
+                    writeRedirectToAppResponse(client, STATIC_CANCELLED_HTML)
                     val safeHint = if (returnedError == "access_denied") {
-                        "Access denied. Make sure this Gmail account is added under Test Users in your Google Cloud OAuth consent screen."
+                        "Access denied. Open Setup Step 3 and add this Gmail address under External Test users in Google Auth Platform → Audience."
                     } else {
                         "Google authorization was cancelled or declined ($returnedError)."
                     }
@@ -198,15 +231,45 @@ class GoogleOAuthManager(
                 }
 
                 if (returnedCode.isBlank()) {
-                    writeStaticHttpResponse(client, 400, "Bad Request", STATIC_ERROR_HTML)
+                    writeRedirectToAppResponse(client, STATIC_ERROR_HTML)
                     throw IllegalStateException("Google did not return an authorization code.")
                 }
 
-                writeStaticHttpResponse(client, 200, "OK", STATIC_SUCCESS_HTML)
+                writeRedirectToAppResponse(client, STATIC_SUCCESS_HTML)
                 return returnedCode
             }
         }
         throw IllegalStateException("Google sign-in timed out. Please try again.")
+    }
+
+    private suspend fun exchangeCodeForTokensWithRetry(
+        code: String,
+        clientId: String,
+        clientSecret: String,
+        codeVerifier: String,
+        redirectUri: String,
+    ): OAuthTokenBundle {
+        var lastIoError: IOException? = null
+        repeat(2) { attempt ->
+            try {
+                return exchangeCodeForTokens(
+                    code = code,
+                    clientId = clientId,
+                    clientSecret = clientSecret,
+                    codeVerifier = codeVerifier,
+                    redirectUri = redirectUri,
+                )
+            } catch (io: IOException) {
+                lastIoError = io
+                if (attempt == 0) {
+                    delay(500L)
+                }
+            }
+        }
+        throw DriveApiException(
+            0,
+            "Network error completing Google sign-in (${lastIoError?.message ?: "connection interrupted"}). Check your internet connection and retry.",
+        )
     }
 
     private fun exchangeCodeForTokens(
@@ -235,13 +298,19 @@ class GoogleOAuthManager(
             val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val errObj = runCatching { JSONObject(rawBody) }.getOrNull()
+                val errCode = errObj?.optString("error").orEmpty()
                 val errDesc = errObj?.optString("error_description")
-                    ?.ifBlank { errObj.optString("error") }
+                    ?.ifBlank { errCode }
                     ?: "HTTP ${response.code}"
-                throw DriveApiException(
-                    response.code,
-                    "Token exchange failed: $errDesc. Check your Custom OAuth Client ID & Secret.",
-                )
+                val friendlyMessage = if (
+                    errDesc.contains("client_secret", ignoreCase = true) ||
+                    (clientSecret.isBlank() && errCode.equals("invalid_request", ignoreCase = true))
+                ) {
+                    "Google requires your OAuth Client Secret for Desktop app clients. Open Setup (Step 2) and import client_secret_*.json or enter your Client Secret."
+                } else {
+                    "Token exchange failed: $errDesc. Check your OAuth Client ID & Secret in Setup (Step 2)."
+                }
+                throw DriveApiException(response.code, friendlyMessage)
             }
             val json = JSONObject(rawBody)
             val accessToken = json.optString("access_token", "")
@@ -373,6 +442,15 @@ class GoogleOAuthManager(
         return sb.toString()
     }
 
+    private fun drainBoundedHeaders(reader: BufferedReader) {
+        var lines = 0
+        while (lines < MAX_HEADER_LINES) {
+            val line = readBoundedLine(reader, MAX_REQUEST_LINE_CHARS) ?: break
+            if (line.isEmpty()) break
+            lines++
+        }
+    }
+
     private fun parseQueryParams(query: String): Map<String, String> {
         if (query.isBlank()) return emptyMap()
         val result = LinkedHashMap<String, String>()
@@ -386,6 +464,25 @@ class GoogleOAuthManager(
             }
         }
         return result
+    }
+
+    private fun writeRedirectToAppResponse(
+        socket: java.net.Socket,
+        fallbackHtmlBody: String,
+    ) {
+        val bodyBytes = fallbackHtmlBody.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 302 Found\r\n")
+            append("Location: $APP_RETURN_URI\r\n")
+            append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        val out = socket.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(bodyBytes)
+        out.flush()
     }
 
     private fun writeStaticHttpResponse(
@@ -412,9 +509,11 @@ class GoogleOAuthManager(
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         private const val GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+        private const val APP_RETURN_URI = "omnidrive://oauth-callback"
         private const val TOKEN_TTL_MS = 50L * 60L * 1000L
         private const val LOOPBACK_TIMEOUT_MS = 180_000
         private const val MAX_REQUEST_LINE_CHARS = 4096
+        private const val MAX_HEADER_LINES = 64
 
         val OAUTH_SCOPES = listOf(
             "https://www.googleapis.com/auth/drive.file",
@@ -424,20 +523,23 @@ class GoogleOAuthManager(
 
         private const val STATIC_SUCCESS_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OmniDrive Connected</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,.35)}h2{margin:0 0 10px;color:#38bdf8}p{margin:0;color:#cbd5e1;line-height:1.5}</style>
-</head><body><div class="card"><h2>Google Drive Authorized</h2><p>You can close this browser tab and return to OmniDrive.</p></div></body></html>"""
+<meta http-equiv="refresh" content="0;url=omnidrive://oauth-callback">
+<title>Returning to OmniDrive</title>
+<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,.35)}h2{margin:0 0 10px;color:#38bdf8}p{margin:0 0 18px;color:#cbd5e1;line-height:1.5}a.btn{display:inline-block;background:#38bdf8;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px}</style>
+</head><body><div class="card"><h2>Google Drive Authorized</h2><p>Returning to OmniDrive automatically…</p><a class="btn" href="omnidrive://oauth-callback">Return to OmniDrive</a></div></body></html>"""
 
         private const val STATIC_CANCELLED_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url=omnidrive://oauth-callback">
 <title>OmniDrive Authorization</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px}h2{margin:0 0 10px;color:#f87171}p{margin:0;color:#cbd5e1;line-height:1.5}</style>
-</head><body><div class="card"><h2>Authorization Not Completed</h2><p>Return to OmniDrive to check details or verify your Google Cloud Test Users list.</p></div></body></html>"""
+<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px}h2{margin:0 0 10px;color:#f87171}p{margin:0 0 18px;color:#cbd5e1;line-height:1.5}a.btn{display:inline-block;background:#38bdf8;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px}</style>
+</head><body><div class="card"><h2>Authorization Not Completed</h2><p>Returning to OmniDrive to view details…</p><a class="btn" href="omnidrive://oauth-callback">Return to OmniDrive</a></div></body></html>"""
 
         private const val STATIC_ERROR_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url=omnidrive://oauth-callback">
 <title>OmniDrive Error</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px}h2{margin:0 0 10px;color:#fbbf24}p{margin:0;color:#cbd5e1;line-height:1.5}</style>
-</head><body><div class="card"><h2>Invalid OAuth Callback</h2><p>Please return to OmniDrive and restart Google Drive sign-in.</p></div></body></html>"""
+<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{max-width:380px;background:#1e293b;border-radius:20px;padding:28px}h2{margin:0 0 10px;color:#fbbf24}p{margin:0 0 18px;color:#cbd5e1;line-height:1.5}a.btn{display:inline-block;background:#38bdf8;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px}</style>
+</head><body><div class="card"><h2>Invalid OAuth Callback</h2><p>Returning to OmniDrive…</p><a class="btn" href="omnidrive://oauth-callback">Return to OmniDrive</a></div></body></html>"""
     }
 }

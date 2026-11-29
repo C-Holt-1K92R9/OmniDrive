@@ -65,23 +65,56 @@ class GoogleDriveClient {
                 throw DriveApiException(response.code, parseErrorMessage(bodyStr, response.code))
             }
             val json = JSONObject(bodyStr)
-            val user = json.getJSONObject("user")
-            val quota = json.getJSONObject("storageQuota")
-            val usage = quota.optString("usage", "0").toLongOrNull() ?: 0L
-            val usageInDrive = quota.optString("usageInDrive", "0").toLongOrNull() ?: 0L
+            val user = json.optJSONObject("user")
+            val quota = json.optJSONObject("storageQuota")
+            val usage = quota?.optString("usage", "0")?.toLongOrNull() ?: 0L
+            val usageInDrive = quota?.optString("usageInDrive", "0")?.toLongOrNull() ?: 0L
             // Workspace unlimited accounts omit `limit`; fall back to standard 15 GiB baseline or usage + 100 GiB
-            val limit = quota.optString("limit", "").toLongOrNull()
+            val limit = quota?.optString("limit", "")?.toLongOrNull()
                 ?: maxOf(15L * 1024L * 1024L * 1024L, usage + 100L * 1024L * 1024L * 1024L)
 
+            var email = user?.optString("emailAddress", "").orEmpty().trim()
+            var displayName = user?.optString("displayName", "").orEmpty().trim()
+            var photoUrl = user?.optString("photoLink", "").orEmpty().ifBlank { null }
+
+            if (email.isBlank()) {
+                val userInfo = fetchUserInfoFallback(accessToken)
+                email = userInfo.first
+                if (displayName.isBlank()) displayName = userInfo.second
+                if (photoUrl == null) photoUrl = userInfo.third
+            }
+
+            if (email.isBlank()) {
+                throw DriveApiException(500, "Could not determine Gmail address for authorized account.")
+            }
+
             DriveAboutInfo(
-                email = user.getString("emailAddress"),
-                displayName = user.optString("displayName", user.getString("emailAddress")),
-                photoUrl = user.optString("photoLink", "").ifBlank { null },
+                email = email,
+                displayName = displayName.ifBlank { email },
+                photoUrl = photoUrl,
                 limitBytes = limit,
                 usageBytes = usage,
                 usageInDriveBytes = usageInDrive,
             )
         }
+    }
+
+    private fun fetchUserInfoFallback(accessToken: String): Triple<String, String, String?> {
+        val req = Request.Builder()
+            .url(GOOGLE_USERINFO_ENDPOINT)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use Triple("", "", null)
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val email = obj.optString("email", "").trim()
+                val name = obj.optString("name", "").trim()
+                val picture = obj.optString("picture", "").ifBlank { null }
+                Triple(email, name, picture)
+            }
+        }.getOrDefault(Triple("", "", null))
     }
 
     suspend fun findOrCreateFolder(
@@ -412,6 +445,7 @@ class GoogleDriveClient {
     companion object {
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
+        private const val GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
         // Exact multiple of 256 KiB (2 MiB) required by Google Drive Resumable Uploads
         private const val RESUMABLE_SLICE_BYTES = 8 * 256 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()

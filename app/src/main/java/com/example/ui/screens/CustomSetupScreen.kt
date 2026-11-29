@@ -26,19 +26,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
@@ -71,7 +69,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -85,6 +82,11 @@ import com.example.ui.OmniDriveUiState
 import com.example.ui.theme.LocalOmniDriveColors
 import com.example.ui.theme.MonoMetricStyle
 
+private const val URL_CREATE_PROJECT = "https://console.cloud.google.com/projectcreate"
+private const val URL_ENABLE_DRIVE_API = "https://console.cloud.google.com/apis/library/drive.googleapis.com"
+private const val URL_AUTH_CLIENTS = "https://console.cloud.google.com/auth/clients"
+private const val URL_AUTH_AUDIENCE = "https://console.cloud.google.com/auth/audience"
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CustomSetupScreen(
@@ -94,16 +96,12 @@ fun CustomSetupScreen(
     onImportJsonClick: () -> Unit,
     onExportProfileClick: () -> Unit,
     onResetDefaults: () -> Unit,
-    onAddTestEmail: (String) -> Unit,
-    onRemoveTestEmail: (String) -> Unit,
-    onLinkSpecificEmail: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onShowCopiedToast: (String) -> Unit,
 ) {
     BackHandler(onBack = onClose)
 
     val context = LocalContext.current
-    val extendedColors = LocalOmniDriveColors.current
     val cfg = state.customConfig
     val isGuided = state.isGuidedOnboardingSetup
 
@@ -120,7 +118,6 @@ fun CustomSetupScreen(
 
     var showSecret by remember { mutableStateOf(false) }
     var showAdvancedOptions by remember { mutableStateOf(false) }
-    var newTestEmail by remember { mutableStateOf("") }
 
     LaunchedEffect(cfg) {
         oauthMode = cfg.oauthMode
@@ -220,7 +217,7 @@ fun CustomSetupScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Checklist Banner
+                // Overview Banner
                 item {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -247,7 +244,6 @@ fun CustomSetupScreen(
                             ) {
                                 SetupStatusChip(label = "Vault Passphrase", done = state.vaultInitialized)
                                 SetupStatusChip(label = "OAuth Credentials", done = credentialsReady)
-                                SetupStatusChip(label = "Test Emails (${cfg.testEmails.size})", done = cfg.testEmails.isNotEmpty())
                             }
                         }
                     }
@@ -258,16 +254,14 @@ fun CustomSetupScreen(
                     StepCard(
                         stepNumber = 1,
                         title = "Create Project & Enable Drive API",
-                        subtitle = "Create a free Google Cloud (or Firebase) project, then turn on the Google Drive API.",
+                        subtitle = "Create a free Google Cloud (or Firebase) project, select it at the top of the console, and turn on the Google Drive API.",
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             FilledTonalButton(
-                                onClick = {
-                                    onOpenExternalUrl("https://console.cloud.google.com/projectcreate")
-                                },
+                                onClick = { onOpenExternalUrl(URL_CREATE_PROJECT) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("step1_create_project_button"),
@@ -277,9 +271,7 @@ fun CustomSetupScreen(
                                 Text("Create Project")
                             }
                             FilledTonalButton(
-                                onClick = {
-                                    onOpenExternalUrl("https://console.cloud.google.com/apis/library/drive.googleapis.com")
-                                },
+                                onClick = { onOpenExternalUrl(URL_ENABLE_DRIVE_API) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("step1_enable_drive_api_button"),
@@ -292,179 +284,26 @@ fun CustomSetupScreen(
                     }
                 }
 
-                // STEP 2: OAuth Consent Screen & Test Gmail Accounts
+                // STEP 2: Create Desktop OAuth Client, Download JSON & Import/Enter Credentials
                 item {
                     StepCard(
                         stepNumber = 2,
-                        title = "Add Test Users in OAuth Consent Screen",
-                        subtitle = "Choose External (Testing mode), add scopes drive.file + userinfo.email + userinfo.profile, and add every Gmail address you want to pool under Test Users.",
+                        title = "Download Desktop OAuth Credentials JSON",
+                        subtitle = "Open Google Auth Platform → Clients. If asked to set up branding first, enter App name \"OmniDrive\" and choose Audience: External. Then tap Create client → Application type: Desktop app → Create → Download JSON.",
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = newTestEmail,
-                                onValueChange = { newTestEmail = it },
-                                label = { Text("Add Gmail / Test Email") },
-                                placeholder = { Text("account@gmail.com") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        if (newTestEmail.isNotBlank()) {
-                                            onAddTestEmail(newTestEmail)
-                                            newTestEmail = ""
-                                        }
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("add_test_email_input"),
-                            )
-                            FilledTonalButton(
-                                onClick = {
-                                    onAddTestEmail(newTestEmail)
-                                    newTestEmail = ""
-                                },
-                                enabled = newTestEmail.isNotBlank(),
-                                modifier = Modifier
-                                    .height(54.dp)
-                                    .testTag("add_test_email_button"),
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Add test email")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    copyToClipboard("Test Emails", cfg.testEmails.joinToString("\n"))
-                                },
-                                enabled = cfg.testEmails.isNotEmpty(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("copy_all_test_emails_button"),
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy All (${cfg.testEmails.size})")
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    onOpenExternalUrl("https://console.cloud.google.com/apis/credentials/consent")
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("open_consent_console_button"),
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Consent Screen")
-                            }
-                        }
-
-                        if (cfg.testEmails.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                cfg.testEmails.forEach { email ->
-                                    val isLinked = state.accounts.any { it.email.equals(email, ignoreCase = true) }
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Text(
-                                                text = email,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (isLinked) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.CheckCircle,
-                                                        contentDescription = "Linked",
-                                                        tint = extendedColors.healthyStatus,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Text(
-                                                        text = "Linked",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = extendedColors.healthyStatus,
-                                                    )
-                                                }
-                                            } else {
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        onSaveConfig(buildDraftConfig(), false)
-                                                        onLinkSpecificEmail(email)
-                                                    },
-                                                    enabled = !state.isLinkingAccount && credentialsReady,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                                    modifier = Modifier.testTag("link_test_email_$email"),
-                                                ) {
-                                                    Text("Link", style = MaterialTheme.typography.labelMedium)
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = { onRemoveTestEmail(email) },
-                                                modifier = Modifier.testTag("remove_test_email_$email"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = "Remove $email",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // STEP 3: Create Desktop OAuth Client & Import/Enter Credentials
-                item {
-                    StepCard(
-                        stepNumber = 3,
-                        title = "Create Desktop OAuth Client & Enter Credentials",
-                        subtitle = "In Google Cloud Credentials, tap Create Credentials → OAuth client ID → Application type: Desktop app. Download the JSON and import it below (or paste your Client ID & Secret).",
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onOpenExternalUrl("https://console.cloud.google.com/apis/credentials")
-                            },
+                        FilledTonalButton(
+                            onClick = { onOpenExternalUrl(URL_AUTH_CLIENTS) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("open_gcp_credentials_button"),
+                                .height(48.dp)
+                                .testTag("step2_open_clients_button"),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open Google Cloud Credentials Console")
+                            Text("Open Google Auth Platform → Clients")
                         }
 
-                        FilledTonalButton(
+                        OutlinedButton(
                             onClick = onImportJsonClick,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -473,13 +312,19 @@ fun CustomSetupScreen(
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Import client_secret_*.json or google-services.json")
+                            Text("Import Downloaded client_secret_*.json")
                         }
+
+                        Text(
+                            text = "Or enter your credentials manually (both Client ID and Client Secret are required for Desktop OAuth):",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
 
                         OutlinedTextField(
                             value = firebaseProjectId,
                             onValueChange = { firebaseProjectId = it },
-                            label = { Text("Google Cloud / Firebase Project ID") },
+                            label = { Text("Google Cloud Project ID (Optional)") },
                             placeholder = { Text("e.g. my-omnidrive-vault") },
                             singleLine = true,
                             modifier = Modifier
@@ -502,7 +347,7 @@ fun CustomSetupScreen(
                             value = clientSecret,
                             onValueChange = { clientSecret = it },
                             label = { Text("OAuth 2.0 Client Secret (Keystore encrypted)") },
-                            placeholder = { Text("Included in Desktop OAuth JSON") },
+                            placeholder = { Text("GOCSPX-... (from downloaded JSON)") },
                             singleLine = true,
                             visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
@@ -580,6 +425,76 @@ fun CustomSetupScreen(
                                     visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // STEP 3: Add Gmail Accounts in the External Test Users Field
+                item {
+                    StepCard(
+                        stepNumber = 3,
+                        title = "Add Test Gmail Emails in Google Cloud",
+                        subtitle = "Authorize every Gmail account you plan to pool directly inside your Google Cloud project (up to 100 accounts, free, no Google verification required).",
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(18.dp),
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "How to add your Gmail accounts:",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Text(
+                                        text = "1. Open Google Auth Platform → Audience (or tap Clients and choose Audience from the menu).\n" +
+                                            "2. Make sure User type is External and Publishing status is Testing.\n" +
+                                            "3. Scroll to Test users, tap + Add users, and add every Gmail address you want to connect in the External test users field, then click Save.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onOpenExternalUrl(URL_AUTH_AUDIENCE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("step3_open_audience_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Test Users Page")
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenExternalUrl(URL_AUTH_CLIENTS) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("step3_open_clients_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clients Page")
                             }
                         }
                     }

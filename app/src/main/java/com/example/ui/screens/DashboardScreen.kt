@@ -53,6 +53,7 @@ import com.example.domain.ByteFormatters
 import com.example.domain.IndexReserveHealth
 import com.example.domain.StoragePoolAllocator
 import com.example.ui.OmniDriveUiState
+import com.example.ui.components.AccountLinkingStatusBanner
 import com.example.ui.components.ChunkEncryptionPill
 import com.example.ui.components.FileTypeBadge
 import com.example.ui.components.ReserveHealthPill
@@ -70,6 +71,9 @@ fun DashboardScreen(
     onOpenFilesClick: () -> Unit,
     onOpenDrivesClick: () -> Unit,
     onInspectFileClick: (VirtualNodeEntity) -> Unit,
+    onCancelLinking: () -> Unit,
+    onDismissLinkError: () -> Unit,
+    onOpenCustomSetupClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val summary = state.poolSummary
@@ -122,6 +126,20 @@ fun DashboardScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Live linking progress or persistent linking error banner
+            if (state.isLinkingAccount || !state.lastLinkError.isNullOrBlank()) {
+                item {
+                    AccountLinkingStatusBanner(
+                        isLinkingAccount = state.isLinkingAccount,
+                        linkingStatusText = state.linkingStatusText,
+                        lastLinkError = state.lastLinkError,
+                        onCancelLinking = onCancelLinking,
+                        onDismissLinkError = onDismissLinkError,
+                        onOpenSetup = onOpenCustomSetupClick,
+                    )
                 }
             }
 

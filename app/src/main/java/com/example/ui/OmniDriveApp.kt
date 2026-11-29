@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -175,7 +176,37 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
     ) { activityResult ->
         val selectedEmail = activityResult.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
         if (!selectedEmail.isNullOrBlank()) {
-            viewModel.authorizeDeviceGoogleAccount(selectedEmail, activity)
+            viewModel.authorizeDriveSmart(selectedEmail, activity)
+        }
+    }
+
+    val openInAppAuthTab: (String) -> Unit = { url ->
+        val parsed = runCatching { Uri.parse(url) }.getOrNull()
+        val host = parsed?.host?.lowercase().orEmpty()
+        if (parsed != null && parsed.scheme == "https" && host == "accounts.google.com") {
+            val launchedCustomTab = if (activity != null) {
+                runCatching {
+                    CustomTabsIntent.Builder()
+                        .setShowTitle(true)
+                        .build()
+                        .launchUrl(activity, parsed)
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!launchedCustomTab) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }.onFailure {
+                    uiScope.launch {
+                        snackbarHostState.showSnackbar("No browser found to open Google sign-in.")
+                    }
+                }
+            }
         }
     }
 
@@ -187,7 +218,7 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                 host == "console.cloud.google.com" ||
                 host == "console.firebase.google.com"
             )
-        if (isTrustedGoogleHost) {
+        if (isTrustedGoogleHost && parsed != null) {
             runCatching {
                 val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -195,7 +226,7 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                 context.startActivity(intent)
             }.onFailure {
                 uiScope.launch {
-                    snackbarHostState.showSnackbar("No browser found to open Google sign-in.")
+                    snackbarHostState.showSnackbar("No browser found to open Google Cloud Console.")
                 }
             }
         }
@@ -214,6 +245,9 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                 }
                 is UiEvent.LaunchCreateDocumentForDownload -> {
                     createDownloadDocLauncher.launch(event.fileName)
+                }
+                is UiEvent.OpenInAppAuthUrl -> {
+                    openInAppAuthTab(event.url)
                 }
                 is UiEvent.OpenExternalUrl -> {
                     openSafeHttpsUrl(event.url)
@@ -250,11 +284,6 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                     exportCustomProfileLauncher.launch("omnidrive_custom_profile.json")
                 },
                 onResetDefaults = viewModel::resetCustomConfig,
-                onAddTestEmail = viewModel::addTestEmail,
-                onRemoveTestEmail = viewModel::removeTestEmail,
-                onLinkSpecificEmail = { email ->
-                    viewModel.authorizeDriveSmart(email, activity)
-                },
                 onOpenExternalUrl = openSafeHttpsUrl,
                 onShowCopiedToast = { msg ->
                     uiScope.launch { snackbarHostState.showSnackbar(msg) }
@@ -371,6 +400,9 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                                     viewModel.selectDestination(OmniDestination.FILES)
                                     viewModel.inspectNode(file.nodeId)
                                 },
+                                onCancelLinking = viewModel::cancelAccountLinking,
+                                onDismissLinkError = viewModel::dismissLinkError,
+                                onOpenCustomSetupClick = { viewModel.openCustomSetup(guided = false) },
                             )
 
                             OmniDestination.FILES -> FilesScreen(
@@ -406,6 +438,8 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
                                 },
                                 onDisconnectAccount = viewModel::disconnectAccount,
                                 onOpenCustomSetupClick = { viewModel.openCustomSetup(guided = false) },
+                                onCancelLinking = viewModel::cancelAccountLinking,
+                                onDismissLinkError = viewModel::dismissLinkError,
                             )
 
                             OmniDestination.VAULT -> VaultSyncScreen(
@@ -428,7 +462,6 @@ fun OmniDriveApp(viewModel: OmniDriveViewModel) {
     if (showLinkMethodSheet) {
         LinkAccountMethodSheet(
             customConfig = state.customConfig,
-            linkedEmails = state.accounts.map { it.email }.toSet(),
             onDismiss = { showLinkMethodSheet = false },
             onChooseOrAddAccountClick = launchDeviceAccountPicker,
             onQuickAuthorizeClick = { viewModel.authorizeDeviceGoogleAccount(null, activity) },

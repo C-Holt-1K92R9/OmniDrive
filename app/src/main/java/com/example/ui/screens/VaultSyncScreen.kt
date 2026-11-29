@@ -120,12 +120,12 @@ fun VaultSyncScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Custom Cloud, Firebase & Pool Setup",
+                                    text = "Custom Cloud & Pool Setup",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Configure your own Firebase / Google Cloud OAuth, test Gmail list, reserve floor & Drive folders.",
+                                    text = "Manage your Google Cloud Desktop OAuth credentials, External Test users links, reserve floor & Drive folders.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -154,10 +154,6 @@ fun VaultSyncScreen(
                                     cfg.firebaseProjectId.ifBlank { "Not configured yet" },
                                 )
                                 SyncStatRow(
-                                    "Saved Test Emails",
-                                    "${cfg.testEmails.size} account(s)",
-                                )
-                                SyncStatRow(
                                     "Per-Drive Reserve",
                                     ByteFormatters.formatBytes(cfg.effectiveReserveBytes),
                                 )
@@ -173,7 +169,7 @@ fun VaultSyncScreen(
                         ) {
                             Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Configure Custom Firebase, OAuth & Emails")
+                            Text("Open Guided Cloud & OAuth Setup")
                         }
                     }
                 }

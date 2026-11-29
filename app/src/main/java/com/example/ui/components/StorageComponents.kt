@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
@@ -35,13 +36,15 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -352,11 +355,121 @@ fun ChunkEncryptionPill(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AccountLinkingStatusBanner(
+    isLinkingAccount: Boolean,
+    linkingStatusText: String?,
+    lastLinkError: String?,
+    onCancelLinking: () -> Unit,
+    onDismissLinkError: () -> Unit,
+    onOpenSetup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (isLinkingAccount) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("linking_progress_banner"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.5.dp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    text = linkingStatusText ?: "Connecting Google Drive…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onCancelLinking,
+                    modifier = Modifier.testTag("cancel_linking_button"),
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+    } else if (!lastLinkError.isNullOrBlank()) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("linking_error_banner"),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Could Not Link Google Drive",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = lastLinkError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismissLinkError,
+                        modifier = Modifier.testTag("link_error_dismiss_button"),
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            onDismissLinkError()
+                            onOpenSetup()
+                        },
+                        modifier = Modifier.testTag("link_error_open_setup_button"),
+                    ) {
+                        Text("Open Setup")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LinkAccountMethodSheet(
     customConfig: CustomCloudConfig,
-    linkedEmails: Set<String>,
     onDismiss: () -> Unit,
     onChooseOrAddAccountClick: () -> Unit,
     onQuickAuthorizeClick: () -> Unit,
@@ -365,9 +478,6 @@ fun LinkAccountMethodSheet(
 ) {
     val isCustomMode = customConfig.oauthMode == OAuthBackendMode.CUSTOM_OAUTH_PKCE
     val reserveStr = ByteFormatters.formatBytes(customConfig.effectiveReserveBytes)
-    val unlinkedTestEmails = customConfig.testEmails.filterNot { email ->
-        linkedEmails.any { it.equals(email, ignoreCase = true) }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -387,8 +497,8 @@ fun LinkAccountMethodSheet(
             )
             Text(
                 text = if (isCustomMode) {
-                    val proj = customConfig.firebaseProjectId.ifBlank { "Your Custom Project" }
-                    "Using Custom OAuth PKCE ($proj). Every linked Drive automatically keeps $reserveStr free so Gmail stays functional."
+                    val proj = customConfig.firebaseProjectId.ifBlank { "Your Google Cloud Project" }
+                    "Signs in right inside OmniDrive using your credentials ($proj) and returns automatically. Keeps $reserveStr free on every Drive so Gmail stays functional."
                 } else {
                     "Connect as many Gmail accounts as you like. Every linked Drive keeps at least $reserveStr free so Gmail stays functional, and Drive #1 hosts the encrypted CSV index."
                 },
@@ -396,36 +506,24 @@ fun LinkAccountMethodSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (unlinkedTestEmails.isNotEmpty()) {
-                Text(
-                    text = "Quick-Link Saved Test Emails",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    unlinkedTestEmails.forEach { email ->
-                        AssistChip(
-                            onClick = {
-                                onDismiss()
-                                onCustomPkceSignInClick(email)
-                            },
-                            label = { Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(2.dp))
 
             if (isCustomMode) {
                 if (customConfig.isCustomOAuthReady) {
                     LinkOptionCard(
+                        icon = Icons.Default.AccountCircle,
+                        title = "Choose or Add Gmail Account (In-App Picker)",
+                        subtitle = "Pick a Gmail account on this phone (or add a new one), then confirm Google Drive permission in-app.",
+                        testTag = "oauth_device_account_option",
+                        onClick = {
+                            onDismiss()
+                            onChooseOrAddAccountClick()
+                        },
+                    )
+                    LinkOptionCard(
                         icon = Icons.Default.Language,
-                        title = "Sign In with Your Google Cloud OAuth (Recommended)",
-                        subtitle = "Opens Google sign-in using your own Desktop OAuth Client ID with PKCE & automatic token refresh.",
+                        title = "Direct Google Sign-In (In-App Sheet)",
+                        subtitle = "Open the in-app Google sign-in sheet directly to enter any authorized External Test Gmail address.",
                         testTag = "oauth_custom_pkce_option",
                         onClick = {
                             onDismiss()
@@ -436,7 +534,7 @@ fun LinkAccountMethodSheet(
                     LinkOptionCard(
                         icon = Icons.Default.Tune,
                         title = "Complete Google Cloud Credentials Setup First",
-                        subtitle = "No OAuth credentials configured yet. Follow the 4-step guide to add your own Desktop OAuth Client ID.",
+                        subtitle = "No OAuth credentials configured yet. Follow the 4-step guide to import your JSON or enter your Client ID & Secret.",
                         testTag = "oauth_custom_pkce_option",
                         onClick = {
                             onDismiss()
@@ -469,8 +567,8 @@ fun LinkAccountMethodSheet(
 
             LinkOptionCard(
                 icon = Icons.Default.Tune,
-                title = "Open Guided Cloud, OAuth & Test Emails Setup",
-                subtitle = "Import client_secret_*.json or google-services.json, manage test users, or adjust per-drive reserve.",
+                title = "Edit Google Cloud Credentials & Setup Guide",
+                subtitle = "Import client_secret_*.json, paste credentials manually, open Google Auth Platform links, or adjust per-drive reserve.",
                 testTag = "oauth_open_custom_setup_option",
                 onClick = {
                     onDismiss()

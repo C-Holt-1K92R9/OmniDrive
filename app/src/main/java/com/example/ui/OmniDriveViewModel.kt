@@ -26,6 +26,8 @@ import com.example.domain.OAuthBackendMode
 import com.example.domain.StoragePoolAllocator
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,6 +93,8 @@ data class OmniDriveUiState(
     val inspectedNodeId: String? = null,
     val isSyncing: Boolean = false,
     val isLinkingAccount: Boolean = false,
+    val linkingStatusText: String? = null,
+    val lastLinkError: String? = null,
     val csvPreviewText: String? = null,
     val pendingDownloadNode: VirtualNodeEntity? = null,
     val customConfig: CustomCloudConfig = CustomCloudConfig(),
@@ -114,6 +118,7 @@ sealed class UiEvent {
     data class Snackbar(val message: String, val isError: Boolean = false) : UiEvent()
     data class LaunchGmsResolution(val intentSender: android.content.IntentSender) : UiEvent()
     data class LaunchCreateDocumentForDownload(val fileName: String, val mimeType: String) : UiEvent()
+    data class OpenInAppAuthUrl(val url: String) : UiEvent()
     data class OpenExternalUrl(val url: String) : UiEvent()
 }
 
@@ -130,6 +135,8 @@ private data class LocalNavState(
     val inspectedNodeId: String? = null,
     val isSyncing: Boolean = false,
     val isLinkingAccount: Boolean = false,
+    val linkingStatusText: String? = null,
+    val lastLinkError: String? = null,
     val csvPreviewText: String? = null,
     val pendingDownloadNode: VirtualNodeEntity? = null,
     val customConfig: CustomCloudConfig = CustomCloudConfig(),
@@ -162,6 +169,8 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events = _events.asSharedFlow()
+
+    private var activeLinkJob: Job? = null
 
     private val dbCombineFlow = combine(
         repository.accountsFlow,
@@ -208,6 +217,8 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
             inspectedNodeId = nav.inspectedNodeId,
             isSyncing = nav.isSyncing,
             isLinkingAccount = nav.isLinkingAccount,
+            linkingStatusText = nav.linkingStatusText,
+            lastLinkError = nav.lastLinkError,
             csvPreviewText = nav.csvPreviewText,
             pendingDownloadNode = nav.pendingDownloadNode,
             customConfig = nav.customConfig,
@@ -338,7 +349,7 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
             ) {
                 _events.emit(
                     UiEvent.Snackbar(
-                        "Enter a valid Google OAuth Client ID (or import client_secret_*.json) in Step 3.",
+                        "Enter a valid Google OAuth Client ID (or import client_secret_*.json) in Step 2.",
                         isError = true,
                     ),
                 )
@@ -348,6 +359,7 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
             localState.update {
                 it.copy(
                     customConfig = saved,
+                    lastLinkError = null,
                     showCustomSetup = if (closeAfterSave) false else it.showCustomSetup,
                     isGuidedOnboardingSetup = if (closeAfterSave) false else it.isGuidedOnboardingSetup,
                 )
@@ -426,6 +438,21 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun dismissLinkError() {
+        localState.update { it.copy(lastLinkError = null) }
+    }
+
+    fun cancelAccountLinking() {
+        activeLinkJob?.cancel()
+        activeLinkJob = null
+        localState.update {
+            it.copy(
+                isLinkingAccount = false,
+                linkingStatusText = null,
+            )
+        }
+    }
+
     fun authorizeDriveSmart(accountEmail: String?, activity: android.app.Activity? = null) {
         val cfg = localState.value.customConfig
         if (cfg.oauthMode == OAuthBackendMode.CUSTOM_OAUTH_PKCE) {
@@ -436,56 +463,83 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun authorizeWithCustomPkce(loginHintEmail: String? = null) {
-        viewModelScope.launch {
+        activeLinkJob?.cancel()
+        activeLinkJob = viewModelScope.launch {
             val cfg = localState.value.customConfig
             if (!CustomConfigParser.isValidOAuthClientId(cfg.customOAuthClientId)) {
                 localState.update { it.copy(showCustomSetup = true) }
                 _events.emit(
                     UiEvent.Snackbar(
-                        "Set your Custom OAuth Client ID (or import client_secret_*.json) in Custom Setup first.",
+                        "Import client_secret_*.json or paste your Client ID & Secret in Step 2 first.",
                         isError = true,
                     ),
                 )
                 return@launch
             }
-            localState.update { it.copy(isLinkingAccount = true) }
-            runCatching {
-                oauthManager.authorizeWithCustomPkce(
+            localState.update {
+                it.copy(
+                    isLinkingAccount = true,
+                    linkingStatusText = "Opening in-app Google sign-in…",
+                    lastLinkError = null,
+                )
+            }
+            try {
+                val bundle = oauthManager.authorizeWithCustomPkce(
                     config = cfg,
                     loginHintEmail = loginHintEmail,
+                    onStatusUpdate = { status ->
+                        localState.update { it.copy(linkingStatusText = status) }
+                    },
                     onOpenAuthUrl = { authUrl ->
-                        _events.emit(UiEvent.OpenExternalUrl(authUrl))
+                        _events.emit(UiEvent.OpenInAppAuthUrl(authUrl))
                     },
                 )
-            }.onSuccess { bundle ->
                 finishLinking(bundle)
-            }.onFailure { err ->
-                localState.update { it.copy(isLinkingAccount = false) }
-                _events.emit(
-                    UiEvent.Snackbar(
-                        err.message ?: "Custom Google OAuth failed.",
-                        isError = true,
-                    ),
-                )
+            } catch (_: CancellationException) {
+                localState.update {
+                    it.copy(
+                        isLinkingAccount = false,
+                        linkingStatusText = null,
+                    )
+                }
+            } catch (err: Throwable) {
+                val message = err.message ?: "Custom Google OAuth failed."
+                localState.update {
+                    it.copy(
+                        isLinkingAccount = false,
+                        linkingStatusText = null,
+                        lastLinkError = message,
+                    )
+                }
+                _events.emit(UiEvent.Snackbar(message, isError = true))
             }
         }
     }
 
     fun authorizeDeviceGoogleAccount(accountEmail: String?, activity: android.app.Activity? = null) {
-        viewModelScope.launch {
-            localState.update { it.copy(isLinkingAccount = true) }
+        activeLinkJob?.cancel()
+        activeLinkJob = viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    isLinkingAccount = true,
+                    linkingStatusText = "Requesting Google Play Services authorization…",
+                    lastLinkError = null,
+                )
+            }
             runCatching {
                 oauthManager.requestGmsDriveAuthorization(accountEmail = accountEmail, activity = activity)
             }.onSuccess { result ->
                 handleGmsAuthorizationResult(result)
             }.onFailure { err ->
-                localState.update { it.copy(isLinkingAccount = false) }
-                _events.emit(
-                    UiEvent.Snackbar(
-                        "Google Drive sign-in failed: ${err.message ?: "Check that Google Play Services is signed in."}",
-                        isError = true,
-                    ),
-                )
+                val message = "Google Drive sign-in failed: ${err.message ?: "Check that Google Play Services is signed in."}"
+                localState.update {
+                    it.copy(
+                        isLinkingAccount = false,
+                        linkingStatusText = null,
+                        lastLinkError = message,
+                    )
+                }
+                _events.emit(UiEvent.Snackbar(message, isError = true))
             }
         }
     }
@@ -493,7 +547,7 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
     fun onGmsAuthorizationActivityResult(data: Intent?) {
         viewModelScope.launch {
             if (data == null) {
-                localState.update { it.copy(isLinkingAccount = false) }
+                localState.update { it.copy(isLinkingAccount = false, linkingStatusText = null) }
                 _events.emit(UiEvent.Snackbar("Google Drive authorization cancelled."))
                 return@launch
             }
@@ -503,8 +557,11 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
             }.onSuccess { result ->
                 handleGmsAuthorizationResult(result)
             }.onFailure { err ->
-                localState.update { it.copy(isLinkingAccount = false) }
-                _events.emit(UiEvent.Snackbar("Authorization failed: ${err.message}", isError = true))
+                val msg = "Authorization failed: ${err.message}"
+                localState.update {
+                    it.copy(isLinkingAccount = false, linkingStatusText = null, lastLinkError = msg)
+                }
+                _events.emit(UiEvent.Snackbar(msg, isError = true))
             }
         }
     }
@@ -519,8 +576,11 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val token = result.accessToken
         if (token.isNullOrBlank()) {
-            localState.update { it.copy(isLinkingAccount = false) }
-            _events.emit(UiEvent.Snackbar("Google Drive access token was not returned.", isError = true))
+            val msg = "Google Drive access token was not returned."
+            localState.update {
+                it.copy(isLinkingAccount = false, linkingStatusText = null, lastLinkError = msg)
+            }
+            _events.emit(UiEvent.Snackbar(msg, isError = true))
             return
         }
         val bundle = OAuthTokenBundle(
@@ -533,11 +593,16 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun finishLinking(bundle: OAuthTokenBundle) {
+        localState.update {
+            it.copy(linkingStatusText = "Reading Google Drive quota & setting up folders…")
+        }
         repository.completeAccountLinking(bundle)
             .onSuccess { outcome ->
                 localState.update {
                     it.copy(
                         isLinkingAccount = false,
+                        linkingStatusText = null,
+                        lastLinkError = null,
                         vaultInitialized = repository.isVaultInitialized(),
                         vaultUnlocked = repository.isVaultUnlocked(),
                     )
@@ -551,8 +616,15 @@ class OmniDriveViewModel(application: Application) : AndroidViewModel(applicatio
                 _events.emit(UiEvent.Snackbar("Linked ${outcome.account.email}$primaryTag.$extra"))
             }
             .onFailure { err ->
-                localState.update { it.copy(isLinkingAccount = false) }
-                _events.emit(UiEvent.Snackbar(err.message ?: "Could not link Drive account.", isError = true))
+                val message = err.message ?: "Could not link Drive account."
+                localState.update {
+                    it.copy(
+                        isLinkingAccount = false,
+                        linkingStatusText = null,
+                        lastLinkError = message,
+                    )
+                }
+                _events.emit(UiEvent.Snackbar(message, isError = true))
             }
     }
 
