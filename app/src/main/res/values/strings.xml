@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">OmniDrive</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_drives">Drives</string>
+    <string name="nav_vault">Vault</string>
+    <string name="action_upload_file">Upload File</string>
+    <string name="action_upload_media">Upload Media</string>
+    <string name="action_new_folder">New Folder</string>
+    <string name="action_link_gmail">Link Gmail Drive</string>
+    <string name="action_sync_index">Sync Index</string>
+    <string name="action_lock_vault">Lock Vault</string>
+    <string name="action_unlock_vault">Unlock Vault</string>
+    <string name="action_download">Download</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_move">Move</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_search">Search files</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_toggle_view">Switch list or grid view</string>
+    <string name="cd_sort_files">Sort files</string>
+    <string name="cd_file_options">Inspect file details</string>
+    <string name="cd_encrypted_badge">AES-256-GCM encrypted</string>
+    <string name="cd_primary_drive">Primary CSV Index Drive</string>
+    <string name="cd_toggle_passphrase">Toggle passphrase visibility</string>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "name": "OmniDrive",
+  "description": "Unified multi-Gmail Google Drive storage pool with AES-256-GCM encryption, smart-fit multi-drive file chunking, virtual file system navigation, and Drive-hosted CSV cross-platform syncing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
